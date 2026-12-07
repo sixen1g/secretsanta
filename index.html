@@ -38,6 +38,9 @@ button:disabled{opacity:.5;cursor:default}
 .gift{background:rgba(255,244,220,.07);border:1px solid var(--gold-d);border-radius:12px;padding:16px 18px}
 .gift h2{margin:0 0 8px;font-size:1.1rem;color:var(--gold)}
 .gift p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+button.danger{color:#ffb3b3;background:rgba(255,179,179,.10);border:1px solid rgba(255,179,179,.45)}
+button.danger:hover:not(:disabled){background:rgba(255,179,179,.18)}
 .hide{display:none}
 </style>
 </head>
@@ -57,7 +60,10 @@ button:disabled{opacity:.5;cursor:default}
     <div class="msg ok" id="okLine">Σωστά, το σουσάμι άνοιξε 😂</div>
     <label for="text" style="margin-top:14px">Γράψε ό,τι θέλεις:</label>
     <textarea id="text"></textarea>
-    <button id="save" type="button">Αφήνω το δώρο μου</button>
+    <div class="actions">
+      <button id="save" type="button">Αφήνω το δώρο μου</button>
+      <button id="del" type="button" class="danger hide">Διαγραφή δώρου</button>
+    </div>
     <div id="saveMsg" class="msg" aria-live="polite"></div>
     <div class="lock" id="lockNote">Το μήνυμα θα μείνει κρυφό μέχρι τα μεσάνυχτα της 25ης Δεκεμβρίου.</div>
   </section>
@@ -86,6 +92,7 @@ button:disabled{opacity:.5;cursor:default}
   var WAIT={katerina:'Η Κατερίνα δεν έχει αφήσει ακόμα το δώρο της',vaggelis:'Ο Βαγγέλης δεν έχει αφήσει ακόμα το δώρο του'};
   var $=function(id){return document.getElementById(id)};
   var sb=null, me=null, left={}, giftsLoaded=false, lastGiftsKey=null, rtStarted=false;
+  var busy=false, delConfirm=false, delTimer=null;
 
   function norm(s){return String(s||'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/ς/g,'σ').replace(/\s+/g,' ')}
 
@@ -96,6 +103,22 @@ button:disabled{opacity:.5;cursor:default}
     return o.year>2026||(o.year===2026&&o.month===12&&o.day>=25);
   }
 
+  function resetDeleteConfirm(){
+    delConfirm=false;
+    if(delTimer){clearTimeout(delTimer);delTimer=null;}
+    var el=$('del');
+    if(el)el.textContent='Διαγραφή δώρου';
+  }
+
+  function updateDeleteButton(){
+    var el=$('del');
+    if(!el)return;
+    var show=Boolean(me&&sb&&!unlocked()&&left[me]);
+    el.classList.toggle('hide',!show);
+    if(!show)resetDeleteConfirm();
+    el.disabled=busy||!show;
+  }
+
   function renderStatus(){
     if(!me)return;
     ['katerina','vaggelis'].forEach(function(k){
@@ -103,6 +126,7 @@ button:disabled{opacity:.5;cursor:default}
       el.textContent=left[k]?DONE[k]:WAIT[k];
       el.className=left[k]?'':'wait';
     });
+    updateDeleteButton();
   }
 
   function loadStatus(){
@@ -143,6 +167,7 @@ button:disabled{opacity:.5;cursor:default}
 
   function showGifts(){
     if(!me)return;
+    resetDeleteConfirm();
     $('gate').classList.add('hide');$('write').classList.add('hide');$('reveal').classList.remove('hide');
     $('status').classList.remove('hide');
     if(!sb)return;
@@ -176,6 +201,7 @@ button:disabled{opacity:.5;cursor:default}
 
   $('go').addEventListener('click',submitName);
   $('name').addEventListener('keydown',function(e){if(e.key==='Enter')submitName()});
+  $('text').addEventListener('input',resetDeleteConfirm);
 
   function submitName(){
     var key=NAMES[norm($('name').value)];
@@ -196,6 +222,7 @@ button:disabled{opacity:.5;cursor:default}
     }
     $('gate').classList.add('hide');
     $('write').classList.remove('hide');
+    updateDeleteButton();
     if(!sb){
       $('saveMsg').className='msg no';
       $('saveMsg').textContent='Δεν έχει ρυθμιστεί ακόμα η σύνδεση με το Supabase. Πρόσθεσε το SUPABASE_URL και το SUPABASE_ANON_KEY στον κώδικα.';
@@ -203,19 +230,26 @@ button:disabled{opacity:.5;cursor:default}
       return;
     }
     Promise.resolve(
-      sb.from('gifts').select('text').eq('id',key).maybeSingle()
+      sb.from('gifts').select('text, left_gift').eq('id',key).maybeSingle()
     ).then(function(res){
-      if(!res.error&&res.data&&res.data.text&&me===key){
-        $('text').value=res.data.text;
+      if(!res.error&&res.data&&me===key){
+        if(res.data.text)$('text').value=res.data.text;
+        if(res.data.left_gift)left[key]=true;
+        renderStatus();
       }
     }).catch(function(){});
   }
 
   $('save').addEventListener('click',function(){
     var t=$('text').value.trim(),m=$('saveMsg');
+    if(unlocked()){showGifts();loadGifts();return}
     if(!t){m.className='msg no';m.textContent='Γράψε πρώτα κάτι 🙂';return}
     if(!sb){m.className='msg no';m.textContent='Δεν υπάρχει σύνδεση με τη βάση δεδομένων.';return}
+    if(busy)return;
+    resetDeleteConfirm();
+    busy=true;
     $('save').disabled=true;
+    $('del').disabled=true;
     Promise.resolve(
       sb.from('gifts').upsert(
         {id:me,text:t,left_gift:true,updated_at:new Date().toISOString()},
@@ -226,12 +260,53 @@ button:disabled{opacity:.5;cursor:default}
       left[me]=true;
       renderStatus();
       m.className='msg ok';
-      m.textContent='Το δώρο σου αποθηκεύτηκε ❤️ (μπορείς να το αλλάξεις μέχρι τις 25/12)';
+      m.textContent='Το δώρο σου αποθηκεύτηκε ❤️ (μπορείς να το αλλάξεις ή να το διαγράψεις μέχρι τις 25/12)';
     }).catch(function(err){
       console.error('Supabase save error:',err);
       m.className='msg no';
       m.textContent='Κάτι πήγε στραβά, δοκίμασε ξανά.';
-    }).then(function(){$('save').disabled=false});
+    }).then(function(){
+      busy=false;
+      $('save').disabled=false;
+      updateDeleteButton();
+    });
+  });
+
+  $('del').addEventListener('click',function(){
+    var m=$('saveMsg');
+    if(unlocked()){showGifts();loadGifts();return}
+    if(!me||!sb||!left[me]||busy)return;
+    if(!delConfirm){
+      delConfirm=true;
+      $('del').textContent='Σίγουρα; Πάτα ξανά';
+      delTimer=setTimeout(resetDeleteConfirm,5000);
+      return;
+    }
+    resetDeleteConfirm();
+    busy=true;
+    $('save').disabled=true;
+    $('del').disabled=true;
+    Promise.resolve(
+      sb.from('gifts').upsert(
+        {id:me,text:'',left_gift:false,updated_at:new Date().toISOString()},
+        {onConflict:'id'}
+      )
+    ).then(function(res){
+      if(res.error)throw res.error;
+      delete left[me];
+      $('text').value='';
+      renderStatus();
+      m.className='msg ok';
+      m.textContent='Το δώρο σου διαγράφηκε.';
+    }).catch(function(err){
+      console.error('Supabase delete error:',err);
+      m.className='msg no';
+      m.textContent='Κάτι πήγε στραβά, δοκίμασε ξανά.';
+    }).then(function(){
+      busy=false;
+      $('save').disabled=false;
+      updateDeleteButton();
+    });
   });
 
   setInterval(tick,20000);
